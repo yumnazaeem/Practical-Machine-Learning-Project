@@ -1,0 +1,135 @@
+---
+title: "Practical Machine Learning Course Project"
+author: "Fathimath Yumna Zaeem"
+output:
+  html_document:
+    toc: true
+    toc_depth: 2
+---
+
+## Introduction
+
+This project predicts how participants did a weightlifting exercise, using accelerometer data from the belt, arm, forearm and dumbbell. The variable I'm predicting is classe, which has five categories (A to E). I trained a Random Forest model, checked it on a separate validation set, and then used it to predict the 20 test cases.
+
+## Loading and cleaning the data
+
+```{r setup, message=FALSE, warning=FALSE}
+library(caret)
+library(randomForest)
+set.seed(123)
+```
+
+The CSV files can be downloaded from the course links. The code below reads local copies if they are already in the project folder.
+
+```{r data}
+train_url <- "https://d396qusza40orc.cloudfront.net/predmachlearn/pml-training.csv"
+test_url <- "https://d396qusza40orc.cloudfront.net/predmachlearn/pml-testing.csv"
+
+if (!file.exists("pml-training.csv"))
+  download.file(train_url, "pml-training.csv", mode = "wb")
+if (!file.exists("pml-testing.csv"))
+  download.file(test_url, "pml-testing.csv", mode = "wb")
+
+training <- read.csv("pml-training.csv", na.strings = c("NA", "", "#DIV/0!"))
+testing <- read.csv("pml-testing.csv", na.strings = c("NA", "", "#DIV/0!"))
+
+dim(training)
+dim(testing)
+table(training$classe)
+```
+
+The training data has 19,622 observations and 160 columns, but a lot of the columns are mostly empty. I removed the ones with more than 95% missing values. I also removed the first seven columns, which hold things like participant names, timestamps and window identifiers. These aren't sensor measurements, and the model could pick up patterns from them that have nothing to do with the exercise. That left 52 predictors and the outcome variable.
+
+```{r cleaning}
+missing_percentage <- colMeans(is.na(training)) * 100
+high_missing_cols <- names(missing_percentage[missing_percentage > 95])
+
+training_clean <- training[, !(names(training) %in% high_missing_cols)]
+testing_clean <- testing[, !(names(testing) %in% high_missing_cols)]
+
+unnecessary_cols <- c("X", "user_name", "raw_timestamp_part_1",
+                      "raw_timestamp_part_2", "cvtd_timestamp",
+                      "new_window", "num_window")
+
+training_clean <- training_clean[, !(names(training_clean) %in% unnecessary_cols)]
+testing_clean <- testing_clean[, !(names(testing_clean) %in% unnecessary_cols)]
+training_clean$classe <- as.factor(training_clean$classe)
+
+# Keep the same sensor columns in the test data
+predictors <- setdiff(names(training_clean), "classe")
+stopifnot(all(predictors %in% names(testing_clean)))
+stopifnot(sum(is.na(training_clean)) == 0)
+stopifnot(sum(is.na(testing_clean[, predictors])) == 0)
+
+c(rows = nrow(training_clean), predictors = length(predictors))
+```
+
+## Training the model
+
+I split the data 70/30 into training and validation sets, stratified by class so both have a similar mix of each one. I didn't use the validation set for any training or tuning.
+
+```{r split}
+set.seed(123)
+inTrain <- createDataPartition(training_clean$classe, p = 0.7, list = FALSE)
+train <- training_clean[inTrain, ]
+validation <- training_clean[-inTrain, ]
+
+nrow(train)
+nrow(validation)
+```
+
+I used Random Forest because there are a lot of sensor measurements and the relationships between them may not be linear. To choose mtry (the number of variables tried at each split), I ran five-fold cross-validation on the training data. Each forest had 100 trees.
+
+```{r model, message=FALSE, warning=FALSE, cache=TRUE}
+control <- trainControl(method = "cv", number = 5)
+set.seed(123)
+model <- caret::train(
+  classe ~ .,
+  data = train,
+  method = "rf",
+  trControl = control,
+  ntree = 100
+)
+model
+```
+
+The selected `mtry` was `r model$bestTune$mtry`. Its cross-validation accuracy was `r sprintf("%.2f%%", 100 * max(model$results$Accuracy))`.
+
+## Validation results
+
+I then predicted the held-out validation set and compared the predictions with the actual classes.
+
+```{r evaluation}
+pred <- predict(model, validation)
+cm <- confusionMatrix(pred, validation$classe)
+cm$table
+
+accuracy <- as.numeric(cm$overall["Accuracy"])
+error <- 1 - accuracy
+kappa <- as.numeric(cm$overall["Kappa"])
+
+cat("Validation accuracy:", round(accuracy * 100, 2), "%\n")
+cat("Estimated out-of-sample error:", round(error * 100, 2), "%\n")
+cat("Kappa:", round(kappa, 4), "\n")
+```
+
+The model got `r sprintf("%.2f%%", 100 * accuracy)` accuracy on the validation data, so the estimated out-of-sample error is `r sprintf("%.2f%%", 100 * error)` (1 minus the accuracy). The Kappa value was `r round(kappa, 4)`.
+
+This estimate only applies to data similar to what I used here. The same participants can appear in both the training and validation sets, so the accuracy may look better than it would for completely new people. Splitting the data by participant would be a better way to test this.
+
+## Predictions for the 20 test cases
+
+I used the trained model to predict the classes for the 20 cases supplied with the assignment.
+
+```{r predictions}
+test_data <- testing_clean[, predictors, drop = FALSE]
+predictions <- predict(model, test_data)
+results <- data.frame(Case = seq_along(predictions), Prediction = predictions)
+knitr::kable(results)
+write.csv(results, "predictions.csv", row.names = FALSE)
+```
+
+## Conclusion
+
+The Random Forest model did well on the validation data that was set aside. I tuned it with five-fold cross-validation and used the separate validation set to estimate the prediction error. I then used the final model to predict all 20 test cases. This was not tested on new participant data, so how well the model will perform is something we need to check. 
+
